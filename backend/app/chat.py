@@ -1,20 +1,30 @@
 # chat.py
-# Answers a question about one or more papers using their extracted findings.
-# The LLM picks the relevant results and writes the answer. The rule engine (not the LLM)
+# Answers a question about one or more papers using their extracted findings
+# and, when the paper has been indexed, short excerpts of the paper text.
+# The LLM picks the relevant evidence and writes the answer. The rule engine (not the LLM)
 # decides whether two results can be compared.
 
 import json
+import re
 
 from app.extraction import client, MODEL
+from app.retrieval import search_chunks
 from app.rules import compare_results
 
+# How many text excerpts to pull from each paper for a question
+EXCERPTS_PER_PAPER = 3
+
 CHAT_PROMPT = """You answer questions about research papers. Use ONLY the numbered evidence below.
+
+The evidence comes in two kinds:
+- RESULT: a result extracted from a paper (value, metric, dataset, and so on).
+- EXCERPT: a short piece of the paper's own text.
 
 Rules:
 - Every claim must come from the evidence. Cite it with its number in square brackets, like [3].
 - If the evidence does not answer the question, say so. Do not guess or add outside knowledge.
 - Do NOT say whether two results are comparable or fair to compare. A separate rule checker decides that.
-- If the question asks to compare two results, put the numbers of those two pieces of evidence in "compare" (exactly two). Otherwise leave "compare" empty.
+- If the question asks to compare two results, put the numbers of those two RESULTS in "compare" (exactly two, and never an EXCERPT). Otherwise leave "compare" empty.
 - Keep the answer short and plain.
 - Answer in one or two full sentences that name what the number is (for example the metric and the dataset).
 
@@ -46,7 +56,7 @@ def build_evidence(papers_used):
             passage = str(result.get("passage", "")).replace("\n", " ")
 
             lines.append(
-                f"[{number}] value: {result.get('value')} | metric: {result.get('metric')} "
+                f"[{number}] RESULT | value: {result.get('value')} | metric: {result.get('metric')} "
                 f"| dataset: {result.get('dataset')} | method: {result.get('method')} "
                 f"| settings: {result.get('evaluation_settings')} | page: {result.get('page')}"
             )
@@ -55,6 +65,32 @@ def build_evidence(papers_used):
         lines.append("")
 
     return entries, "\n".join(lines)
+
+
+def add_excerpts(question, papers_used, entries):
+    # Search each indexed paper for text that matches the question.
+    # Each excerpt gets the next evidence number. Excerpts have no result (result = None).
+    lines = []
+
+    for paper in papers_used:
+
+        # Papers that were not indexed just have no excerpts
+        if "vectors" not in paper:
+            continue
+
+        top_chunks = search_chunks(question, paper["chunks"], paper["vectors"], EXCERPTS_PER_PAPER)
+
+        for chunk in top_chunks:
+            number = len(entries) + 1
+            entries.append({"paper": paper, "task": None, "result": None, "excerpt": chunk})
+
+            lines.append(f"[{number}] EXCERPT | paper: {paper['id']} | page: {chunk['page']}")
+            lines.append(f"    text: {chunk['text']}")
+
+    if len(lines) == 0:
+        return ""
+
+    return "TEXT EXCERPTS:\n" + "\n".join(lines)
 
 
 def valid_numbers(values, count):
@@ -81,8 +117,12 @@ def valid_numbers(values, count):
 def answer_question(question, papers_used):
     entries, evidence = build_evidence(papers_used)
 
+    # Add text excerpts from the papers (only for papers that were indexed)
+    excerpt_text = add_excerpts(question, papers_used, entries)
+    evidence = evidence + "\n" + excerpt_text
+
     if not entries:
-        return {"answer": "These papers have no extracted results to answer from."}
+        return {"answer": "These papers have no extracted results or indexed text to answer from."}
 
     response = client.chat.completions.create(
         model = MODEL,
@@ -105,28 +145,57 @@ def answer_question(question, papers_used):
     if len(compare) == 2:
         first = entries[compare[0] - 1]
         second = entries[compare[1] - 1]
-        comparison = compare_results(first["task"], first["result"], second["task"], second["result"])
 
-        status = comparison["label"]
-        reasons = comparison["reasons"]
-        answer += f"\n\nRule check: {status.replace('_', ' ')}."
+        # The rules only work on extracted results, not on text excerpts
+        if first["result"] is not None and second["result"] is not None:
+            comparison = compare_results(first["task"], first["result"], second["task"], second["result"])
 
-        # Make sure both compared results show up as sources
-        for number in compare:
-            if number not in cited:
-                cited.append(number)
+            status = comparison["label"]
+            reasons = comparison["reasons"]
+            answer += f"\n\nRule check: {status.replace('_', ' ')}."
 
+            # Make sure both compared results show up as sources
+            for number in compare:
+                if number not in cited:
+                    cited.append(number)
+
+    
     # Turn the cited numbers into sources (paper, page, passage)
     sources = []
+    new_numbers = {}  # old evidence number -> its position in the sources list (1, 2, 3...)
 
     for number in cited:
         entry = entries[number - 1]
-        page = entry["result"].get("page")
+
+        if entry["result"] is None:
+            # This one is a text excerpt
+            page = entry["excerpt"]["page"]
+            passage = entry["excerpt"]["text"]
+
+        else:
+            # This one is an extracted result
+            page = entry["result"].get("page")
+            passage = entry["result"].get("passage")
+
         sources.append({
             "paper_id": entry["paper"]["id"],
             "page": page if isinstance(page, int) else None,
-            "passage": entry["result"].get("passage"),
+            "passage": passage,
         })
+        
+        new_numbers[number] = len(sources)
+
+    # The answer says things like [21], but the sources list starts at 1.
+    # This swaps each [n] in the answer for that source's position in the list.
+    def renumber(match):
+        old_number = int(match.group(1))
+
+        if old_number in new_numbers:
+            return f"[{new_numbers[old_number]}]"
+
+        return match.group(0)  # not a known number, leave it alone
+
+    answer = re.sub(r"\[(\d+)\]", renumber, answer)
 
     return {
         "answer": answer,
