@@ -46,6 +46,15 @@ class ChatRequest(BaseModel):
     paper_ids: list[str]
 
 
+# What the frontend sends to compare two results: which paper, and which result in it
+# (index is the position in the paper's results list, starting at 0)
+class CompareRequest(BaseModel):
+    paper_a: str
+    index_a: int
+    paper_b: str
+    index_b: int
+
+
 # Points to where an answer came from in a paper (for citations)
 class SourceRef(BaseModel):
     paper_id: str
@@ -59,6 +68,37 @@ class ChatResponse(BaseModel):
     comparison_status: str | None = None
     reasons: list[str] = []
     sources: list[SourceRef] = []
+
+
+# ---------- Helpers ----------
+
+def get_result(paper_id, index):
+    # Find one extracted result in a paper, plus that paper's research task
+    paper = papers.get(paper_id)
+
+    if paper is None:
+        raise HTTPException(status_code = 404, detail = f"Paper {paper_id} not found.")
+
+    if "findings" not in paper:
+        raise HTTPException(status_code = 400, detail = f"Run extract on paper {paper_id} first.")
+
+    results = paper["findings"].get("results", [])
+
+    # Negative numbers would count from the end of the list, so block those too
+    if index < 0 or index >= len(results):
+        raise HTTPException(status_code = 404, detail = f"Paper {paper_id} has no result at index {index}.")
+
+    task = paper["findings"].get("research_task", {}).get("value", "not reported")
+    return task, results[index]
+
+
+def compare_pair(paper_a, index_a, paper_b, index_b):
+    # Run the rule engine on one result from each paper
+    task_a, result_a = get_result(paper_a, index_a)
+    task_b, result_b = get_result(paper_b, index_b)
+
+    comparison = compare_results(task_a, result_a, task_b, result_b)
+    return result_a, result_b, comparison
 
 
 # ---------- Endpoints ----------
@@ -84,7 +124,7 @@ async def upload_paper(file: UploadFile = File(...)):
     # Read the text page by page (fails if the file isn't a real PDF)
     try:
         pages = extract_pages(str(save_path))
-        
+
     except Exception:
         save_path.unlink(missing_ok = True)
         raise HTTPException(status_code = 400, detail = "Could not read this PDF.")
@@ -136,7 +176,7 @@ def extract_paper(paper_id: str, force: bool = False):
     # Use the saved result if we already paid for this paper (unless force = true)
     if cache_file.exists() and not force:
         findings = json.loads(cache_file.read_text(encoding = "utf-8"))
-    
+
     else:
 
         try:
@@ -144,7 +184,7 @@ def extract_paper(paper_id: str, force: bool = False):
 
         except Exception as e:
             raise HTTPException(status_code = 500, detail = f"Extraction failed: {e}")
-        
+
         cache_file.write_text(json.dumps(findings, indent = 2), encoding = "utf-8")
 
     # Check the findings against the real PDF text (also fixes page numbers)
@@ -156,31 +196,13 @@ def extract_paper(paper_id: str, force: bool = False):
 
 @app.get("/api/compare/results")
 def compare_two_results(paper_a: str, index_a: int, paper_b: str, index_b: int):
-    # For testing the rules: compare one result from paper A with one from paper B
-    # (index is the position in the paper's results list, starting at 0)
-    paper_1 = papers.get(paper_a)
-    paper_2 = papers.get(paper_b)
-
-    if paper_1 is None or paper_2 is None:
-        raise HTTPException(status_code = 404, detail = "Paper not found.")
-    
-    if "findings" not in paper_1 or "findings" not in paper_2:
-        raise HTTPException(status_code = 400, detail = "Run extract on both papers first.")
-
-    try:
-        result_a = paper_1["findings"]["results"][index_a]
-        result_b = paper_2["findings"]["results"][index_b]
-
-    except IndexError:
-        raise HTTPException(status_code = 404, detail = "No result at that index.")
-
-    task_a = paper_1["findings"].get("research_task", {}).get("value", "not reported")
-    task_b = paper_2["findings"].get("research_task", {}).get("value", "not reported")
+    # For testing the rules: shows both full results and the comparison details
+    result_a, result_b, comparison = compare_pair(paper_a, index_a, paper_b, index_b)
 
     return {
         "result_a": result_a,
         "result_b": result_b,
-        "comparison": compare_results(task_a, result_a, task_b, result_b),
+        "comparison": comparison,
     }
 
 
@@ -204,10 +226,26 @@ def chat(req: ChatRequest):
 
 
 @app.post("/api/compare", response_model = ChatResponse)
-def compare(req: ChatRequest):
-    # TODO: look up findings in the knowledge graph and run the comparison rules
+def compare(req: CompareRequest):
+    # What the frontend calls to compare two results (the rules decide, not the LLM)
+    result_a, result_b, comparison = compare_pair(req.paper_a, req.index_a, req.paper_b, req.index_b)
+
+    # A short plain-English summary of what was compared and what the rules decided
+    label = comparison["label"].replace("_", " ")
+    answer = (
+        f"Comparing {result_a['value']} ({result_a['metric']}) from paper {req.paper_a} "
+        f"with {result_b['value']} ({result_b['metric']}) from paper {req.paper_b}: {label}."
+    )
+
+    # Where each result came from, so the frontend can show the citations
+    sources = [
+        SourceRef(paper_id = req.paper_a, page = result_a.get("page"), passage = result_a.get("passage")),
+        SourceRef(paper_id = req.paper_b, page = result_b.get("page"), passage = result_b.get("passage")),
+    ]
+
     return ChatResponse(
-        answer = "Placeholder comparison.",
-        comparison_status = "not_enough_information",
-        reasons = ["Rule engine not built yet."],
+        answer = answer,
+        comparison_status = comparison["label"],
+        reasons = comparison["reasons"],
+        sources = sources,
     )
