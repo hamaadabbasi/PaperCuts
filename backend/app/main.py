@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.chat import answer_question
 from app.extraction import extract_findings
 from app.pdf_reader import extract_pages
+from app.retrieval import chunk_pages, embed_chunks, search_chunks  # NEW
 from app.rules import compare_results
 from app.verify import verify_findings
 
@@ -138,7 +139,7 @@ async def upload_paper(file: UploadFile = File(...)):
         "pages": pages,
     }
 
-    # TODO: chunk and embed the text (Path A)
+    # Chunking and embedding happen when you call the index endpoint (see below)  # NEW
     return {
         "id": paper_id,
         "filename": file.filename,
@@ -218,6 +219,46 @@ def delete_paper(paper_id: str):
     # Delete the saved PDF too
     Path(paper["path"]).unlink(missing_ok = True)
     return {"deleted": paper_id}
+
+
+# NEW: split the paper into chunks and turn each chunk into numbers (embeddings)
+@app.post("/api/papers/{paper_id}/index")
+def index_paper(paper_id: str):
+    paper = papers.get(paper_id)
+
+    if paper is None:
+        raise HTTPException(status_code = 404, detail = "Paper not found.")
+
+    chunks = chunk_pages(paper["pages"])
+
+    if len(chunks) == 0:
+        raise HTTPException(status_code = 400, detail = "No text found in this paper.")
+
+    try:
+        vectors = embed_chunks(chunks)
+
+    except Exception as e:
+        raise HTTPException(status_code = 500, detail = f"Embedding failed: {e}")
+
+    # Keep the chunks and their numbers in memory next to the paper
+    paper["chunks"] = chunks
+    paper["vectors"] = vectors
+
+    return {"id": paper_id, "num_chunks": len(chunks)}
+
+
+# NEW: find the chunks that best match a question (for testing retrieval)
+@app.get("/api/papers/{paper_id}/search")
+def search_paper(paper_id: str, question: str, top_k: int = 5):
+    paper = papers.get(paper_id)
+
+    if paper is None:
+        raise HTTPException(status_code = 404, detail = "Paper not found.")
+
+    if "vectors" not in paper:
+        raise HTTPException(status_code = 400, detail = "Run index on this paper first.")
+
+    return search_chunks(question, paper["chunks"], paper["vectors"], top_k)
 
 
 @app.post("/api/chat", response_model = ChatResponse)
