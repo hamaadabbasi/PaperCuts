@@ -10,6 +10,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from app.chat import answer_question
 from app.extraction import extract_findings
 from app.pdf_reader import extract_pages
 from app.rules import compare_results
@@ -221,8 +222,30 @@ def delete_paper(paper_id: str):
 
 @app.post("/api/chat", response_model = ChatResponse)
 def chat(req: ChatRequest):
-    # TODO: retrieve passages, run the rule engine, generate an answer with citations
-    return ChatResponse(answer = "Placeholder answer. Pipeline not built yet.")
+    if len(req.paper_ids) == 0:
+        raise HTTPException(status_code = 400, detail = "Pick at least one paper.")
+
+    # Gather the papers the user picked (they must be uploaded and extracted first)
+    papers_used = []
+    
+    for paper_id in req.paper_ids:
+        paper = papers.get(paper_id)
+
+        if paper is None:
+            raise HTTPException(status_code = 404, detail = f"Paper {paper_id} not found.")
+
+        if "findings" not in paper:
+            raise HTTPException(status_code = 400, detail = f"Run extract on paper {paper_id} first.")
+
+        papers_used.append(paper)
+
+    try:
+        result = answer_question(req.question, papers_used)
+
+    except Exception as e:
+        raise HTTPException(status_code = 500, detail = f"Could not answer: {e}")
+
+    return ChatResponse(**result)
 
 
 @app.post("/api/compare", response_model = ChatResponse)
