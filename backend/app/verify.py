@@ -13,6 +13,20 @@ def clean(text):
     return re.sub(r"[^a-z0-9]", "", text)
 
 
+def words_of(text):
+    # The set of lowercase words in a piece of text
+    text = unicodedata.normalize("NFKC", text).lower()
+    return set(re.findall(r"[a-z0-9]+", text))
+
+
+def key_words(text):
+    # The words that matter: longer than 3 letters, so "the", "of", "to" are skipped.
+    # If a name is all short words (like "AUC"), keep them all.
+    words = words_of(text)
+    long_words = {w for w in words if len(w) > 3}
+    return long_words or words
+
+
 def find_page(passage, llm_page, page_text):
     # Return the page the passage is really on (or None if it isn't found)
     if passage == "":
@@ -36,23 +50,24 @@ def verify_findings(findings, pages):
     for p in pages:
         page_text[p["page"]] = clean(p["text"])
 
-    # Gather every extracted item, along with the field its passage should mention
+    # Gather every extracted item, the field its passage should mention,
+    # and whether that field must match exactly (numbers) or just by its main words (names)
     items = []
     if isinstance(findings.get("research_task"), dict):
-        items.append((findings["research_task"], "value"))
+        items.append((findings["research_task"], "value", False))
 
     for key in ["datasets", "methods", "evaluation_metrics"]:
         for item in findings.get(key, []):
-            items.append((item, "name"))
+            items.append((item, "name", False))
 
     for item in findings.get("results", []):
-        items.append((item, "value"))
+        items.append((item, "value", True))
 
     found = 0
-    mentioned = 0
+    named = 0
     corrected = 0
 
-    for item, field in items:
+    for item, field, exact in items:
         passage = clean(item.get("passage", ""))
         llm_page = item.get("page")
         real_page = find_page(passage, llm_page, page_text)
@@ -69,16 +84,31 @@ def verify_findings(findings, pages):
                 item["page"] = real_page
 
         # Does the passage mention the name (or value) it is supposed to support?
-        thing = clean(str(item.get(field, "")))
-        item["mentioned_in_passage"] = thing != "" and thing in passage
+        thing_text = str(item.get(field, ""))
         
-        if item["mentioned_in_passage"]:
-            mentioned += 1
+        if exact:
+            # Numbers must show up exactly
+            thing = clean(thing_text)
+            mentioned = thing != "" and thing in passage
+
+        else:
+            # Names only need their main words to show up in the passage.
+            # startswith lets "encode" match "encode9" (a citation number stuck on) and "line" match "lines"
+            words = key_words(thing_text)
+            passage_words = words_of(item.get("passage", ""))
+            mentioned = len(words) > 0 and all(
+                any(p.startswith(w) for p in passage_words) for w in words
+            )
+
+        item["mentioned_in_passage"] = mentioned
+        
+        if mentioned:
+            named += 1
 
     # Summary numbers (these are the "X of Y verified" for the video)
     return {
         "items_checked": len(items),
         "passage_found": found,
-        "mentioned_in_passage": mentioned,
+        "mentioned_in_passage": named,
         "pages_corrected": corrected,
     }

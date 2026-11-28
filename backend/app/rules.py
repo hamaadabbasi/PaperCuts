@@ -54,21 +54,31 @@ def is_missing(text):
     return text is None or normalize(text) in ("", "not reported")
 
 
+def strip_page_notes(text):
+    # Remove notes like "(page 7)" that the extractor adds
+    return re.sub(r"\(page\s*\d+\)", "", str(text).lower())
+
+
 def word_overlap(text_a, text_b):
     # Shared words divided by all words used (0 = nothing in common, 1 = identical)
     # Returns None if one side has no useful words left, so we can say "unknown"
-    words_a = set(normalize(text_a).split()) - STOP_WORDS
-    words_b = set(normalize(text_b).split()) - STOP_WORDS
-   
+    words_a = set(normalize(strip_page_notes(text_a)).split()) - STOP_WORDS
+    words_b = set(normalize(strip_page_notes(text_b)).split()) - STOP_WORDS
+
     if not words_a or not words_b:
         return None
-    
+
     return len(words_a & words_b) / len(words_a | words_b)
 
 
 def dataset_words(name):
     # The words that identify a dataset (word order and filler words do not matter)
     return set(normalize(name).split()) - DATASET_FILLER
+
+
+def numbers_in(text):
+    # All the numbers in a piece of text
+    return set(re.findall(r"\d+(?:\.\d+)?", strip_page_notes(text)))
 
 
 # ---------- The four checks (each returns a status and a reason) ----------
@@ -84,7 +94,7 @@ def check_task(task_a, task_b):
 
     if score is not None and score >= TASK_MATCH:
         return "match", "The two task descriptions share many words."
-    
+
     return "unknown", "Cannot tell whether the tasks are the same or closely related."
 
 
@@ -95,7 +105,7 @@ def find_known_dataset(name):
     for known in KNOWN_DATASETS:
         if words == dataset_words(known):
             return known
-        
+
     return None
 
 
@@ -105,6 +115,7 @@ def check_dataset(dataset_a, dataset_b):
 
     words_a = dataset_words(dataset_a)
     words_b = dataset_words(dataset_b)
+    
     if words_a and words_a == words_b:
         return "match", "Same dataset name (this does not guarantee the same version or subset)."
 
@@ -130,6 +141,7 @@ def qualifiers_used(metric, definition):
 def check_metric(result_a, result_b):
     metric_a = result_a.get("metric")
     metric_b = result_b.get("metric")
+    
     if is_missing(metric_a) or is_missing(metric_b):
         return "unknown", "At least one result does not report its metric."
 
@@ -142,10 +154,10 @@ def check_metric(result_a, result_b):
 
     if qualifiers_a and qualifiers_b and qualifiers_a != qualifiers_b:
         return "mismatch", "Same metric name but defined differently (for example macro vs weighted, or adjusted vs unadjusted)."
-    
+
     if qualifiers_a != qualifiers_b:
         return "unknown", "Only one result says how the metric is defined or adjusted."
-    
+
     return "match", "Same metric."
 
 
@@ -153,9 +165,26 @@ def check_settings(settings_a, settings_b):
     if is_missing(settings_a) or is_missing(settings_b):
         return "unknown", "At least one result does not report its evaluation settings."
 
-    score = word_overlap(settings_a, settings_b)
-    if normalize(settings_a) == normalize(settings_b) or (score is not None and score >= SETTINGS_MATCH):
+    # Different numbers means different settings (for example 13 x 13 vs 7 x 7, or 10 kb vs 40 kb)
+    numbers_a = numbers_in(settings_a)
+    numbers_b = numbers_in(settings_b)
+    
+    if numbers_a and numbers_b and numbers_a != numbers_b:
+        return "mismatch", "The settings contain different numbers (for example a different size, threshold, or split)."
+
+    words_a = set(normalize(strip_page_notes(settings_a)).split()) - STOP_WORDS
+    words_b = set(normalize(strip_page_notes(settings_b)).split()) - STOP_WORDS
+
+    # Only call it a match if the wording is the same
+    if words_a == words_b:
         return "match", "The evaluation settings look the same."
+
+    # Nearly the same wording can still hide a real difference (like "high" vs "low")
+    score = word_overlap(settings_a, settings_b)
+    
+    if score is not None and score >= SETTINGS_MATCH:
+        differing = ", ".join(sorted(words_a ^ words_b))
+        return "unknown", f"The settings are almost the same but differ in: {differing}. Check whether that matters."
 
     # Different wording does not prove the settings are incompatible, so we do not guess
     return "unknown", "The settings are worded differently, so we cannot tell if they are compatible."
@@ -180,7 +209,7 @@ def compare_results(task_a, result_a, task_b, result_b):
 
     elif "unknown" in statuses:
         label = NOT_ENOUGH_INFO
-    
+
     else:
         label = POTENTIALLY_COMPARABLE
 
@@ -194,7 +223,7 @@ def compare_results(task_a, result_a, task_b, result_b):
 
         if status != "match":
             reasons.append(f"{name}: {reason}")
-            
+
     if label == POTENTIALLY_COMPARABLE:
         reasons.append("All four checks matched. This only means the results may be comparable, not that one is better.")
 
