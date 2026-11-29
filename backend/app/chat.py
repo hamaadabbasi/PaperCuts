@@ -1,8 +1,8 @@
 # chat.py
 # Answers a question about one or more papers using their extracted findings
 # and, when the paper has been indexed, short excerpts of the paper text.
-# The LLM picks the relevant evidence and writes the answer. The rule engine (not the LLM)
-# decides whether two results can be compared.
+# The LLM picks the relevant evidence. The rule engine (not the LLM) decides whether
+# two results can be compared, and the final answer has to follow that decision.
 
 import json
 import re
@@ -36,6 +36,34 @@ Return JSON in exactly this shape:
 }
 "cited" lists the numbers of every piece of evidence you used."""
 
+# Used for comparison questions, after the rule engine has already decided
+FINAL_PROMPT = """You write the final answer to a question that compares two research results.
+A rule checker has already decided whether the two results can be compared. You must follow its label.
+
+Rules:
+- Use ONLY the two results below. Cite them with their numbers in square brackets, like [3].
+- Say what each value is (the metric, the dataset, and the method).
+- If the label is "potentially comparable", you may say how the two values relate.
+- If the label is "not directly comparable" or "not enough information", do NOT say that one result is better, worse, higher, or lower than the other. Report both values, then explain in plain words why they can't be directly ranked, using the reasons.
+- Keep it to two or three short sentences.
+
+Return JSON in exactly this shape:
+{
+  "answer": "your answer with citations like [1]"
+}"""
+
+
+def result_line(number, result):
+    # One extracted result written as text for the LLM (two lines)
+    passage = str(result.get("passage", "")).replace("\n", " ")
+
+    return (
+        f"[{number}] RESULT | value: {result.get('value')} | metric: {result.get('metric')} "
+        f"| dataset: {result.get('dataset')} | method: {result.get('method')} "
+        f"| settings: {result.get('evaluation_settings')} | page: {result.get('page')}\n"
+        f"    passage: {passage}"
+    )
+
 
 def build_evidence(papers_used):
     # Number every extracted result so the LLM can point to them
@@ -52,15 +80,7 @@ def build_evidence(papers_used):
         for result in findings.get("results", []):
             number = len(entries) + 1
             entries.append({"paper": paper, "task": task, "result": result})
-
-            passage = str(result.get("passage", "")).replace("\n", " ")
-
-            lines.append(
-                f"[{number}] RESULT | value: {result.get('value')} | metric: {result.get('metric')} "
-                f"| dataset: {result.get('dataset')} | method: {result.get('method')} "
-                f"| settings: {result.get('evaluation_settings')} | page: {result.get('page')}"
-            )
-            lines.append(f"    passage: {passage}")
+            lines.append(result_line(number, result))
 
         lines.append("")
 
@@ -114,6 +134,39 @@ def valid_numbers(values, count):
     return good
 
 
+def write_final_answer(question, first_number, first, second_number, second, status, reasons):
+    # Second LLM call: write the answer AFTER the rule engine decided,
+    # so the label controls what the answer is allowed to say
+    results_text = (
+        result_line(first_number, first["result"]) + "\n"
+        + result_line(second_number, second["result"])
+    )
+
+    if len(reasons) > 0:
+        reason_text = "\n".join(reasons)
+        
+    else:
+        reason_text = "none"
+
+    response = client.chat.completions.create(
+        model = MODEL,
+        response_format = {"type": "json_object"},
+        messages = [{
+            "role": "user",
+            "content": (
+                FINAL_PROMPT
+                + "\n\nRULE LABEL: " + status.replace("_", " ")
+                + "\nREASONS:\n" + reason_text
+                + "\n\nRESULTS:\n" + results_text
+                + "\n\nQUESTION: " + question
+            ),
+        }],
+    )
+    reply = json.loads(response.choices[0].message.content)
+
+    return str(reply.get("answer", ""))
+
+
 def answer_question(question, papers_used):
     entries, evidence = build_evidence(papers_used)
 
@@ -152,14 +205,14 @@ def answer_question(question, papers_used):
 
             status = comparison["label"]
             reasons = comparison["reasons"]
+
+            # Throw away the first draft and write the answer again, now that the label is known
+            answer = write_final_answer(question, compare[0], first, compare[1], second, status, reasons)
             answer += f"\n\nRule check: {status.replace('_', ' ')}."
 
-            # Make sure both compared results show up as sources
-            for number in compare:
-                if number not in cited:
-                    cited.append(number)
+            # The final answer only uses the two compared results, so those are the sources
+            cited = list(compare)
 
-    
     # Turn the cited numbers into sources (paper, page, passage)
     sources = []
     new_numbers = {}  # old evidence number -> its position in the sources list (1, 2, 3...)
@@ -182,7 +235,7 @@ def answer_question(question, papers_used):
             "page": page if isinstance(page, int) else None,
             "passage": passage,
         })
-        
+
         new_numbers[number] = len(sources)
 
     # The answer says things like [21], but the sources list starts at 1.
