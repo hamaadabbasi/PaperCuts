@@ -6,6 +6,11 @@ import re
 import unicodedata
 
 
+NUMBER_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?%?(?![A-Za-z0-9])"
+)
+
+
 def clean(text):
     # Keep only lowercase letters and digits, so small differences
     # (line breaks, hyphens, fancy characters like "ﬁ") don't break the match
@@ -25,6 +30,14 @@ def key_words(text):
     words = words_of(text)
     long_words = {w for w in words if len(w) > 3}
     return long_words or words
+
+
+def number_tokens(text):
+    # Keep complete numeric tokens so 5 does not match 50 or 0.05.
+    return {
+        token.replace(",", "")
+        for token in NUMBER_PATTERN.findall(unicodedata.normalize("NFKC", text))
+    }
 
 
 def find_page(passage, llm_page, page_text):
@@ -87,9 +100,14 @@ def verify_findings(findings, pages):
         thing_text = str(item.get(field, ""))
         
         if exact:
-            # Numbers must show up exactly
-            thing = clean(thing_text)
-            mentioned = thing != "" and thing in passage
+            # Numeric values must appear as complete tokens, not substrings.
+            numbers = number_tokens(thing_text)
+            mentioned = bool(numbers) and numbers <= number_tokens(item.get("passage", ""))
+
+            # Preserve exact matching for non-numeric result values.
+            if not numbers:
+                thing = clean(thing_text)
+                mentioned = thing != "" and thing in passage
 
         else:
             # Names only need their main words to show up in the passage.
