@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+pymupdf
+openai
+python-dotenv
+sentence-transformers
+pymongo
