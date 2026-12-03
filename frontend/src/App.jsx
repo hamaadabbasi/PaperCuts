@@ -206,7 +206,10 @@ export default function App() {
 
       {/* PDF sidebar */}
       <aside className="sidebar">
-        <h1>PaperCuts</h1>
+        <h1 className="brand">
+          <img src={`${import.meta.env.BASE_URL}papercuts.svg`} alt="" width="36" height="36" />
+          PaperCuts
+        </h1>
 
         <p className="subtitle">
           Research Paper Assistant
