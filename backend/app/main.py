@@ -120,6 +120,15 @@ async def upload_paper(file: UploadFile = File(...)):
     # Make the ID from the file's contents, so the same PDF always gets the same ID
     contents = await file.read()
     paper_id = hashlib.sha256(contents).hexdigest()[:8]
+    existing_paper = papers.get(paper_id)
+    if existing_paper is not None:
+        return {
+            "id": paper_id,
+            "filename": existing_paper["filename"],
+            "num_pages": len(existing_paper["pages"]),
+            "status": "uploaded",
+        }
+
     save_path = UPLOAD_DIR / f"{paper_id}.pdf"
     save_path.write_bytes(contents)
 
