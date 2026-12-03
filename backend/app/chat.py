@@ -4,10 +4,9 @@
 # The LLM picks the relevant evidence. The rule engine (not the LLM) decides whether
 # two results can be compared, and the final answer has to follow that decision.
 
-import json
-import re
-
 from app.extraction import client, MODEL
+from app.citations import rewrite_citations, valid_numbers
+from app.model_output import parse_json_response
 from app.retrieval import search_chunks
 from app.rules import compare_results
 
@@ -113,27 +112,6 @@ def add_excerpts(question, papers_used, entries):
     return "TEXT EXCERPTS:\n" + "\n".join(lines)
 
 
-def valid_numbers(values, count):
-    # Keep only real evidence numbers (the LLM can return text or numbers that don't exist)
-    if not isinstance(values, list):
-        return []
-
-    good = []
-    
-    for value in values:
-
-        try:
-            number = int(value)
-        
-        except (TypeError, ValueError):
-            continue
-
-        if 1 <= number <= count and number not in good:
-            good.append(number)
-
-    return good
-
-
 def write_final_answer(question, first_number, first, second_number, second, status, reasons):
     # Second LLM call: write the answer AFTER the rule engine decided,
     # so the label controls what the answer is allowed to say
@@ -162,7 +140,7 @@ def write_final_answer(question, first_number, first, second_number, second, sta
             ),
         }],
     )
-    reply = json.loads(response.choices[0].message.content)
+    reply = parse_json_response(response)
 
     return str(reply.get("answer", ""))
 
@@ -185,7 +163,7 @@ def answer_question(question, papers_used):
             "content": CHAT_PROMPT + "\n\nEVIDENCE:\n" + evidence + "\n\nQUESTION: " + question,
         }],
     )
-    reply = json.loads(response.choices[0].message.content)
+    reply = parse_json_response(response)
 
     answer = str(reply.get("answer", ""))
     compare = valid_numbers(reply.get("compare", []), len(entries))
@@ -238,17 +216,7 @@ def answer_question(question, papers_used):
 
         new_numbers[number] = len(sources)
 
-    # The answer says things like [21], but the sources list starts at 1.
-    # This swaps each [n] in the answer for that source's position in the list.
-    def renumber(match):
-        old_number = int(match.group(1))
-
-        if old_number in new_numbers:
-            return f"[{new_numbers[old_number]}]"
-
-        return match.group(0)  # not a known number, leave it alone
-
-    answer = re.sub(r"\[(\d+)\]", renumber, answer)
+    answer = rewrite_citations(answer, new_numbers)
 
     return {
         "answer": answer,
