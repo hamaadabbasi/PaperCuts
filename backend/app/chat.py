@@ -4,10 +4,9 @@
 # The LLM picks the relevant evidence. The rule engine (not the LLM) decides whether
 # two results can be compared, and the final answer has to follow that decision.
 
-import json
-
 from app.extraction import client, MODEL
 from app.citations import rewrite_citations, valid_numbers
+from app.model_output import parse_json_response
 from app.retrieval import search_chunks
 from app.rules import compare_results
 
@@ -141,7 +140,7 @@ def write_final_answer(question, first_number, first, second_number, second, sta
             ),
         }],
     )
-    reply = json.loads(response.choices[0].message.content)
+    reply = parse_json_response(response)
 
     return str(reply.get("answer", ""))
 
@@ -164,7 +163,7 @@ def answer_question(question, papers_used):
             "content": CHAT_PROMPT + "\n\nEVIDENCE:\n" + evidence + "\n\nQUESTION: " + question,
         }],
     )
-    reply = json.loads(response.choices[0].message.content)
+    reply = parse_json_response(response)
 
     answer = str(reply.get("answer", ""))
     compare = valid_numbers(reply.get("compare", []), len(entries))
