@@ -297,8 +297,9 @@ def compare(req: CompareRequest):
     # A short plain-English summary of what was compared and what the rules decided
     label = comparison["label"].replace("_", " ")
     answer = (
-        f"Comparing {result_a['value']} ({result_a['metric']}) from paper {req.paper_a} "
-        f"with {result_b['value']} ({result_b['metric']}) from paper {req.paper_b}: {label}."
+        f"Comparing {result_a.get('value', 'not reported')} ({result_a.get('metric', 'metric not reported')}) "
+        f"from paper {req.paper_a} with {result_b.get('value', 'not reported')} "
+        f"({result_b.get('metric', 'metric not reported')}) from paper {req.paper_b}: {label}."
     )
 
     # Where each result came from, so the frontend can show the citations

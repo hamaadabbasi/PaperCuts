@@ -1,6 +1,32 @@
 
 // Vite forwards /api and /health requests to FastAPI.
-const BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+const BASE_URL = import.meta.env?.VITE_API_BASE_URL || "";
+
+export function buildAskRequest(question, paperIds, mode, compareIndexes = [0, 0]) {
+  if (mode === "compare") {
+    if (paperIds.length < 2) {
+      throw new Error("Comparison requires two papers.");
+    }
+
+    return {
+      path: "/api/compare",
+      body: {
+        paper_a: paperIds[0],
+        index_a: compareIndexes[0],
+        paper_b: paperIds[1],
+        index_b: compareIndexes[1],
+      },
+    };
+  }
+
+  return {
+    path: "/api/chat",
+    body: {
+      question,
+      paper_ids: paperIds,
+    },
+  };
+}
 
 async function request(path, options = {}) {
   const response = await fetch(`${BASE_URL}${path}`, options);
@@ -62,15 +88,20 @@ export const api = {
     }),
 
   // Ask a question or request a comparison
-  ask: (question, paperIds, mode) =>
-    request(mode === "compare" ? "/api/compare" : "/api/chat", {
+  ask: (question, paperIds, mode, compareIndexes) => {
+    const { path, body } = buildAskRequest(
+      question,
+      paperIds,
+      mode,
+      compareIndexes,
+    );
+
+    return request(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        question,
-        paper_ids: paperIds,
-      }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
 };

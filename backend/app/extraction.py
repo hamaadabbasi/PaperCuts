@@ -2,11 +2,12 @@
 # Sends a paper's text to the LLM and gets back structured findings as JSON
 # (task, datasets, methods, metrics, results). This is Path B in the architecture.
 
-import json
 import os
 
 from dotenv import load_dotenv
 from openai import OpenAI
+
+from app.model_output import parse_json_response
 
 # Reads OPENAI_API_KEY from the .env file (must run before creating the client)
 load_dotenv()
@@ -84,7 +85,4 @@ def extract_findings(pages):
         ]
     )
     
-    raw = response.choices[0].message.content
-
-    # Turn the text into a Python dictionary
-    return json.loads(raw)
+    return parse_json_response(response)
