@@ -158,8 +158,3 @@ Our main focus was on determining whether research findings could be fairly comp
 - **Hamaad Abbasi:** Project documentation, repository setup, and coordination.
 - **Saim Siddique:** API integration fixes, numerical verification, citation handling, response validation, regression tests, documentation, and demo preparation.
 
-## LLM Use Statement
-
-Claude and ChatGPT were used during different stages of the project to assist with documentation, debugging, and architecture diagrams. Grammarly was also used for proofreading.
-
-Saim used ChatGPT to assist with debugging code changes, refining documentation, and preparing demonstration materials.
