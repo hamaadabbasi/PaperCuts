@@ -143,14 +143,6 @@ During our proposal, we looked at existing research assistants and research invo
 
 Our main focus was on determining whether research findings could be fairly compared.
 
-## Limitations and Future Work
-
-- Implementing a knowledge graph using NetworkX.
-- Moving from in-memory retrieval to persistent vector storage.
-- Improving extraction from tables and figures.
-- Improving dataset and metric matching.
-- Further evaluating retrieval and response accuracy.
-
 ## Team Contributions
 
 - **Amir Momoh:** Backend development, retrieval, extraction, symbolic reasoning, and testing.
